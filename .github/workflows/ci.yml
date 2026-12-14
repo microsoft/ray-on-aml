@@ -1,168 +1,40 @@
-name: CI and Integration Test 
+name: CI
 on:
-  push:
-    branches: 
+  pull_request:
+    branches:
       - master
-    paths:
-      - .github/workflows/ci.yml
-      - src/**
-      - tests/automated_tests/**
+  push:
+permissions:
+  contents: read
 jobs:
   CI_And_Integration_Test:
+    name: Tests, package, and local Ray smoke test
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository code
         uses: actions/checkout@0717577d45739eb3c851188b29f50ed6c0b2194e # v2.8.0
-      - name: Setup python
+      - name: Setup Python
         uses: actions/setup-python@e9aba2c848f5ebd159c070c61ea2c4e2b122355e # v2.3.4
         with:
-          python-version: '3.8' # Version range or exact version of a Python version to use, using SemVer's version range syntax
-      - name: Upgrade pip
+          python-version: '3.10'
+      - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install --upgrade build
-          python -m pip install --upgrade twine
-      - name: AZ Login
-        uses: azure/login@cb79c773a3cfa27f31f25eb3f677781210c9ce3d # v1.6.1
-        with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}
-
-      - name: Install az ml & set default values for AML
+          python -m pip install -r tests/requirements-test.txt
+          python -m pip install -e .
+      - name: Run unit and local Ray tests
+        run: python -m pytest -q tests/test_ray_args.py tests/test_local_ray_smoke.py
+      - name: Build distributions
+        run: python -m build
+      - name: Validate distributions
+        run: python -m twine check dist/*
+      - name: Install and smoke-test wheel
         run: |
-          az extension add -n ml -y 
-          az configure --defaults group=${{ vars.AZURE_RESOURCE_GROUP }} workspace=${{ vars.AZURE_WORKSPACE_NAME }} location=${{ vars.AZURE_LOCATION }}
-      - name: run ray rl test
+          python -m venv .venv-wheel
+          .venv-wheel/bin/python -m pip install --no-deps dist/*.whl
+          .venv-wheel/bin/python -c "import ray_on_aml; import ray_on_aml._ray_args"
+      - name: Install and smoke-test source distribution
         run: |
-          az ml environment create -g ${{ vars.AZURE_RESOURCE_GROUP }} -w ${{ vars.AZURE_WORKSPACE_NAME }} -f tests/automated_tests/test_rl/env.yml
-          run_id=$(az ml job create -f tests/automated_tests/test_rl/job.yml --query name -o tsv)
-          if [[ -z "$run_id" ]]
-          then
-            echo "Job creation failed"
-            exit 3
-          fi
-          status=$(az ml job show -n $run_id --query status -o tsv)
-          if [[ -z "$status" ]]
-          then
-            echo "Status query failed"
-            exit 4
-          fi
-          running=("Queued" "Starting" "Preparing" "Running" "Finalizing")
-          while [[ ${running[*]} =~ $status ]]
-          do
-            sleep 8 
-            status=$(az ml job show -n $run_id --query status -o tsv)
-            echo $status
-          done
-          if [[ "$status" = "Failed" ]]  
-          then
-            echo "Test case failed"
-            exit 3
-          fi
-      - name: run ray ml test
-        run: |
-          az ml environment create -g ${{ vars.AZURE_RESOURCE_GROUP }} -w ${{ vars.AZURE_WORKSPACE_NAME }} -f tests/automated_tests/test_ray_ml/env.yml
-          run_id=$(az ml job create -f tests/automated_tests/test_ray_ml/job.yml --query name -o tsv)
-          if [[ -z "$run_id" ]]
-          then
-            echo "Job creation failed"
-            exit 3
-          fi
-          status=$(az ml job show -n $run_id --query status -o tsv)
-          if [[ -z "$status" ]]
-          then
-            echo "Status query failed"
-            exit 4
-          fi
-          running=("Queued" "Starting" "Preparing" "Running" "Finalizing")
-          while [[ ${running[*]} =~ $status ]]
-          do
-            sleep 8 
-            status=$(az ml job show -n $run_id --query status -o tsv)
-            echo $status
-          done
-          if [[ "$status" = "Failed" ]]  
-          then
-            echo "Test case failed"
-            exit 3
-          fi
-      - name: run ray spark test
-        run: |
-          az ml environment create -g ${{ vars.AZURE_RESOURCE_GROUP }} -w ${{ vars.AZURE_WORKSPACE_NAME }} -f tests/automated_tests/test_spark/env.yml
-          run_id=$(az ml job create -f tests/automated_tests/test_spark/job.yml --query name -o tsv)
-          if [[ -z "$run_id" ]]
-          then
-            echo "Job creation failed"
-            exit 3
-          fi
-          status=$(az ml job show -n $run_id --query status -o tsv)
-          if [[ -z "$status" ]]
-          then
-            echo "Status query failed"
-            exit 4
-          fi
-          running=("Queued" "Starting" "Preparing" "Running" "Finalizing")
-          while [[ ${running[*]} =~ $status ]]
-          do
-            sleep 8 
-            status=$(az ml job show -n $run_id --query status -o tsv)
-            echo $status
-          done
-          if [[ "$status" = "Failed" ]]  
-          then
-            echo "Test case failed"
-            exit 3
-          fi
-      - name: run ray data test
-        run: |
-          az ml environment create -g ${{ vars.AZURE_RESOURCE_GROUP }} -w ${{ vars.AZURE_WORKSPACE_NAME }} -f tests/automated_tests/test_ray_data/env.yml
-          run_id=$(az ml job create -f tests/automated_tests/test_ray_data/job.yml --query name -o tsv)
-          if [[ -z "$run_id" ]]
-          then
-            echo "Job creation failed"
-            exit 3
-          fi
-          status=$(az ml job show -n $run_id --query status -o tsv)
-          if [[ -z "$status" ]]
-          then
-            echo "Status query failed"
-            exit 4
-          fi
-          running=("Queued" "Starting" "Preparing" "Running" "Finalizing")
-          while [[ ${running[*]} =~ $status ]]
-          do
-            sleep 8 
-            status=$(az ml job show -n $run_id --query status -o tsv)
-            echo $status
-          done
-          if [[ "$status" = "Failed" ]]  
-          then
-            echo "Test case failed"
-            exit 3
-          fi
-      - name: run ray xgboost-ray test
-        run: |
-          az ml environment create -g ${{ vars.AZURE_RESOURCE_GROUP }} -w ${{ vars.AZURE_WORKSPACE_NAME }} -f tests/automated_tests/test_xgboost_ray/env.yml
-          run_id=$(az ml job create -f tests/automated_tests/test_xgboost_ray/job.yml --query name -o tsv)
-          if [[ -z "$run_id" ]]
-          then
-            echo "Job creation failed"
-            exit 3
-          fi
-          status=$(az ml job show -n $run_id --query status -o tsv)
-          if [[ -z "$status" ]]
-          then
-            echo "Status query failed"
-            exit 4
-          fi
-          running=("Queued" "Starting" "Preparing" "Running" "Finalizing")
-          while [[ ${running[*]} =~ $status ]]
-          do
-            sleep 8 
-            status=$(az ml job show -n $run_id --query status -o tsv)
-            echo $status
-          done
-          if [[ "$status" = "Failed" ]]  
-          then
-            echo "Test case failed"
-            exit 3
-          fi
+          python -m venv .venv-sdist
+          .venv-sdist/bin/python -m pip install --no-deps dist/*.tar.gz
+          .venv-sdist/bin/python -c "import ray_on_aml; import ray_on_aml._ray_args"

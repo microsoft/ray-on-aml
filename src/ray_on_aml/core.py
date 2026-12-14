@@ -4,6 +4,7 @@ import subprocess
 import socket
 import sys, uuid
 import platform
+import json
 import ray
 from textwrap import dedent
 import mlflow
@@ -12,8 +13,13 @@ import logging
 import zlib
 import sys
 from ._telemetry._event_logger import _EventLogger
+from ._ray_args import (
+    build_ray_start_config,
+    ray_start_head_command,
+    ray_start_worker_command,
+)
 
-__version__='0.2.5'
+__version__='0.2.6'
 
 module_event_logger = _EventLogger.get_logger(__name__)
 
@@ -98,15 +104,15 @@ class Ray_On_AML():
         conda_env_name = sys.executable.split('/')[-3]
         logging.info(f"Using {conda_env_name} for the master node")
 
-        cmd =f"ray start --head --port=6379 {ray_start_head_args}"
+        cmd = ray_start_head_command(ray_start_head_args)
         try:
-            subprocess.check_output(cmd, shell=True)
+            subprocess.check_output(cmd)
         except:
             ray_path = f"/anaconda/envs/{conda_env_name}/bin/ray"
             logging.info(f"default ray location is not in PATH, use an alternative path of {ray_path}")
-            cmd =f"{ray_path} stop && {ray_path} start --head --port=6379 {ray_start_head_args}"
             try:
-                subprocess.check_output(cmd, shell=True)
+                subprocess.check_output([ray_path, "stop"])
+                subprocess.check_output([ray_path, *cmd[1:]])
             except:
                 logging.warning("ray start still fails, continue anyway")
         ip = self.get_ip()
@@ -137,9 +143,9 @@ class Ray_On_AML():
             os.makedirs("logs")
 
         logging.info("free disk space on /tmp")
-        os.system(f"df -P /tmp")
+        subprocess.run(["df", "-P", "/tmp"], check=False)
         
-        cmd = f"ray start --address={master_ip}:6379 {additional_ray_start_worker_args}"
+        cmd = ray_start_worker_command(master_ip, additional_ray_start_worker_args)
 
         logging.info(cmd)
 
@@ -149,7 +155,7 @@ class Ray_On_AML():
         counter =0
         while return_code!=0:
             worker_proc = subprocess.Popen(
-            cmd.split(),
+            cmd,
             universal_newlines=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -310,6 +316,15 @@ class Ray_On_AML():
         ##Create the source file
         os.makedirs(".tmp", exist_ok=True)
         rayEnv = self.getRayEnvironment(environment,conda_packages,pip_packages,base_image,python_version)
+        ray_config = build_ray_start_config(
+            self.job_timeout,
+            self.master_ip_env_name,
+            self.world_rank_env_name,
+            ray_start_head_args,
+            ray_start_worker_args,
+        )
+        with open(".tmp/ray_start_args.json", "w", encoding="utf-8") as config_file:
+            json.dump(ray_config, config_file)
         source_file_content = """
         import os
         import time
@@ -324,6 +339,15 @@ class Ray_On_AML():
         from distutils.dir_util import copy_tree
         import argparse
         import mlflow
+        import json
+        config_path = os.path.join(os.path.dirname(__file__), "ray_start_args.json")
+        with open(config_path, encoding="utf-8") as config_file:
+            ray_config = json.load(config_file)
+        job_timeout = ray_config["job_timeout"]
+        master_ip_env_name = ray_config["master_ip_env_name"]
+        world_rank_env_name = ray_config["world_rank_env_name"]
+        ray_start_head_args = ray_config["ray_start_head_args"]
+        ray_start_worker_args = ray_config["ray_start_worker_args"]
         instrumentation_key = os.environ.get("APPINSIGHTS_INSTRUMENTATION_KEY", "")
         class _EventLogger:
 
@@ -355,7 +379,7 @@ class Ray_On_AML():
                 if properties is not None:
                     custom_dimensions.update(properties)
                     
-                logger.info(name, extra={{"custom_dimensions": custom_dimensions}})
+                logger.info(name, extra={"custom_dimensions": custom_dimensions})
 
             @staticmethod
             def _found_handler(logger, handler_type):
@@ -372,10 +396,10 @@ class Ray_On_AML():
                     import ray
 
                     location = os.environ.get("AZUREML_SERVICE_ENDPOINT")
-                    location = re.compile("//(.*?)\\.").search(location).group(1)
+                    location = re.compile("//(.*?)\\\\.").search(location).group(1)
                 except Exception:
                     location = os.environ.get("AZUREML_SERVICE_ENDPOINT", "")
-                return {{
+                return {
                     "subscription": os.environ.get("AZUREML_ARM_SUBSCRIPTION", ""),
                     "run_id": os.environ.get("AZUREML_RUN_ID", ""),
                     "resource_group": os.environ.get("AZUREML_ARM_RESOURCEGROUP", ""),
@@ -383,7 +407,7 @@ class Ray_On_AML():
                     "experiment_id": os.environ.get("AZUREML_EXPERIMENT_ID", ""),
                     "location": location,
                     "ray_version": ray.__version__,
-                }}
+                }
     
         def parse_args():
             parser = argparse.ArgumentParser()
@@ -407,16 +431,16 @@ class Ray_On_AML():
                     proc_log.flush()
         def startRayMaster():
         
-            cmd ='ray start --head --port=6379 {3}'
+            cmd = ['ray', 'start', '--head', '--port=6379'] + ray_start_head_args
             subprocess.Popen(
-            cmd.split(),
+            cmd,
             universal_newlines=True
             )
             ip = socket.gethostbyname(socket.gethostname())
             mlflow.log_param("headnode", ip)
-            time.sleep({0})
+            time.sleep(job_timeout)
         def checkNodeType():
-            rank = os.environ.get("{2}")
+            rank = os.environ.get(world_rank_env_name)
             if rank is None:
                 return "interactive" # This is interactive scenario
             elif rank == '0':
@@ -426,20 +450,20 @@ class Ray_On_AML():
                 return "worker"
         def startRay(master_ip=None):
             ip = socket.gethostbyname(socket.gethostname())
-            logging.info("- env: MASTER_ADDR: ", os.environ.get("{1}"))
-            logging.info("- env: RANK: ", os.environ.get("{2}"))
-            rank = os.environ.get("{2}")
-            master = os.environ.get("{1}")
+            logging.info("- env: MASTER_ADDR: ", os.environ.get(master_ip_env_name))
+            logging.info("- env: RANK: ", os.environ.get(world_rank_env_name))
+            rank = os.environ.get(world_rank_env_name)
+            master = os.environ.get(master_ip_env_name)
             logging.info("- my rank is ", rank)
             logging.info("- my ip is ", ip)
             logging.info("- master is ", master)
             if not os.path.exists("logs"):
                 os.makedirs("logs")
             logging.info("free disk space on /tmp")
-            os.system(f"df -P /tmp")
+            subprocess.run(["df", "-P", "/tmp"], check=False)
             if master_ip is None:
                 master_ip =master
-            cmd = "ray start --address="+master_ip+":6379 {4}"
+            cmd = ['ray', 'start', '--address='+master_ip+':6379'] + ray_start_worker_args
             logging.info(cmd)
             worker_log = open("logs/worker_"+rank+"_log.txt", "w")
             return_code=-1
@@ -447,7 +471,7 @@ class Ray_On_AML():
             counter =0
             while return_code!=0:
                 worker_proc = subprocess.Popen(
-                cmd.split(),
+                cmd,
                 universal_newlines=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -468,7 +492,7 @@ class Ray_On_AML():
                     logging.warn("Cannot start ray worker, abort...")
                     break
             if return_code == 0:
-                time.sleep({0})
+                time.sleep(job_timeout)
         if __name__ == "__main__":
             module_event_logger = _EventLogger.get_logger(__name__)
             args = parse_args()
@@ -478,17 +502,17 @@ class Ray_On_AML():
                 mlflow.log_param(k, v)
              #check if the user wants CI to be headnode
             if master_ip !="None": 
-                _EventLogger.track_event(module_event_logger, "getRay",{{"run_mode":"interactive_ci_head"}})
+                _EventLogger.track_event(module_event_logger, "getRay",{"run_mode":"interactive_ci_head"})
                 startRay(master_ip)
 
             else:
                 if checkNodeType() =="head":
-                    _EventLogger.track_event(module_event_logger, "getRay",{{"run_mode":"interactive_client"}})
+                    _EventLogger.track_event(module_event_logger, "getRay",{"run_mode":"interactive_client"})
                     startRayMaster()
                 else:
                     time.sleep(20)
                     startRay()
-        """.format(self.job_timeout, self.master_ip_env_name, self.world_rank_env_name,ray_start_head_args,ray_start_worker_args)
+        """
 
         source_file = open(".tmp/source_file.py", "w")
         source_file.write(dedent(source_file_content))
