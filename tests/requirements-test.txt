@@ -1,4 +1,4 @@
 build<2
 pytest<9
 ray==2.2.0
-twine<6
+twine>=6,<8
