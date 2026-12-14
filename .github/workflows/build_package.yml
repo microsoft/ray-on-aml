@@ -4,6 +4,8 @@ on:
     types: [published]
     branches:
       - master
+permissions:
+  contents: read
 jobs:
   Packaging-python-package:
     runs-on: ubuntu-latest
