@@ -17,10 +17,23 @@ jobs:
       - name: Upgrade pip
         run: |
           python -m pip install --upgrade pip
-          python -m pip install --upgrade build
-          python -m pip install --upgrade twine
-      - name: Build
+          python -m pip install -r tests/requirements-test.txt
+      - name: Run unit and local Ray tests
+        run: python -m pytest -q tests/test_ray_args.py tests/test_local_ray_smoke.py
+      - name: Build distributions
         run: python -m build
+      - name: Validate distributions
+        run: python -m twine check dist/*
+      - name: Install and smoke-test wheel
+        run: |
+          python -m venv .venv-wheel
+          .venv-wheel/bin/python -m pip install --no-deps dist/*.whl
+          .venv-wheel/bin/python -c "import ray_on_aml; import ray_on_aml._ray_args"
+      - name: Install and smoke-test source distribution
+        run: |
+          python -m venv .venv-sdist
+          .venv-sdist/bin/python -m pip install --no-deps dist/*.tar.gz
+          .venv-sdist/bin/python -c "import ray_on_aml; import ray_on_aml._ray_args"
       - name: Publish a Python distribution to PyPI
         # if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags')
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
